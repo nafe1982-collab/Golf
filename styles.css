@@ -299,3 +299,32 @@ table.scorecard, table.clubtable { border-collapse: collapse; font-size: .85rem;
 .puttgrid th { font-weight: 600; color: var(--muted); font-size: .78rem; }
 .puttgrid td { text-align: center; height: 44px; border-radius: 8px; font-weight: 800; font-size: 1.05rem;
   background: color-mix(in srgb, var(--accent) calc(var(--heat) * 70%), var(--surface-2)); }
+
+/* ---------- quicker entry ---------- */
+.usual { margin-bottom: 10px; }
+.usual-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 4px; }
+.usual-btns button { min-height: 58px; font-size: 1.15rem; border: 2px solid var(--accent); background: var(--accent-soft); color: var(--text); }
+.xchip.combo { width: 100%; min-height: 48px; font-size: 1rem; border: 2px solid var(--accent); color: var(--accent); }
+.xchip.combo.sel { background: var(--accent); color: var(--accent-text); }
+
+/* holed out → next hole */
+.holed .row-btns { margin-top: 14px; }
+.countdown { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin: 12px 0 4px; }
+.countdown i { display: block; height: 100%; background: var(--accent); width: 0; animation: countdown var(--ms) linear forwards; }
+@keyframes countdown { to { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .countdown i { animation: none; width: 100%; } }
+
+/* undo bar: sits in the bottom bar, above Save */
+.undo-slot {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 4px 4px 4px 12px; border-radius: 10px;
+  background: var(--text); color: var(--surface); font-size: .88rem;
+}
+.undo-slot[hidden] { display: none; }
+.toast-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast-undo { min-height: 38px; padding: 4px 18px; background: transparent; color: #7ee2a8; border-color: rgba(255, 255, 255, .35); }
+@media (prefers-color-scheme: dark) { .toast-undo { color: var(--accent); border-color: rgba(0, 0, 0, .25); } }
+
+/* settings toggle */
+.toggle { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+.toggle input { width: 22px; height: 22px; min-height: 0; margin-top: 2px; accent-color: var(--accent); }
+.toggle small { display: block; color: var(--muted); font-size: .8rem; }

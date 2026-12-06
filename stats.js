@@ -115,6 +115,53 @@
     return Object.values(by).sort((a, b) => order(a.club) - order(b.club));
   }
 
+  // Where each shot was played from. Stroke & distance replays from the same
+  // spot; otherwise the next shot is played from where the last one finished.
+  function shotLies(shots) {
+    let lie = 'tee';
+    return shots.map((s) => {
+      const from = lie;
+      if (s.result !== 'sd') lie = s.result;
+      return from;
+    });
+  }
+
+  // Clubs you usually hit in this situation, most likely first.
+  // ctx: { courseId, hole (index), par, from (lie) }. Same hole on the same
+  // course counts most; then the same lie (and, off the tee, the same par).
+  function suggestClubs(rounds, ctx, bag, max = 3) {
+    const inBag = new Set(bag);
+    const score = {};
+    const add = (club, w, t) => {
+      if (!club || !inBag.has(club)) return;
+      const cur = (score[club] = score[club] || { w: 0, t: 0 });
+      cur.w += w;
+      cur.t = Math.max(cur.t, t);
+    };
+    rounds.forEach((r) => {
+      const t = r.updatedAt || 0;
+      r.holes.forEach((h, i) => {
+        const shots = shotsOf(h);
+        const lies = shotLies(shots);
+        shots.forEach((s, k) => {
+          if (lies[k] !== ctx.from) return;
+          const sameHole = ctx.courseId && r.courseId === ctx.courseId && i === ctx.hole;
+          if (sameHole) add(s.club, 5, t);
+          else if (ctx.from !== 'tee' || (h.par >= 4) === (ctx.par >= 4)) add(s.club, h.par === ctx.par ? 1 : 0.5, t);
+        });
+      });
+    });
+    const ranked = Object.entries(score)
+      .sort((a, b) => b[1].w - a[1].w || b[1].t - a[1].t)
+      .map(([c]) => c);
+    // Sensible starting points before there's any history.
+    const fallback = ctx.from === 'green' ? ['Putter'] : ctx.from === 'tee' && ctx.par >= 4 ? ['Driver'] : [];
+    fallback.forEach((c) => {
+      if (inBag.has(c) && !ranked.includes(c)) ranked.push(c);
+    });
+    return ranked.slice(0, max);
+  }
+
   // Ball striking across full shots (not putts) where a strike was recorded.
   function strikeSummary(rounds) {
     const out = { n: 0, counts: { good: 0, topped: 0, fat: 0, thin: 0 }, dirN: 0, dirs: { L: 0, S: 0, R: 0 }, unlucky: 0, lucky: 0, perRound: [] };
@@ -282,7 +329,7 @@
     };
   }
 
-  const api = { STRIKES, DIRS, PUTT_PACE, PUTT_LINE, strikeSummary, puttSummary, ALL_CLUBS, DEFAULT_BAG, RESULTS, shotsOf, applyShots, strokeNumbers, isHoled, clubStats, PENALTY_TYPES, penaltiesOf, roundTotals, isGir, scoreName, formatToPar, differential, handicapIndex, overallStats };
+  const api = { shotLies, suggestClubs, STRIKES, DIRS, PUTT_PACE, PUTT_LINE, strikeSummary, puttSummary, ALL_CLUBS, DEFAULT_BAG, RESULTS, shotsOf, applyShots, strokeNumbers, isHoled, clubStats, PENALTY_TYPES, penaltiesOf, roundTotals, isGir, scoreName, formatToPar, differential, handicapIndex, overallStats };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GolfStats = api;
 })(typeof window !== 'undefined' ? window : globalThis);

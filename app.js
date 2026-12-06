@@ -45,9 +45,9 @@
 
   function loadPrefs() {
     try {
-      return Object.assign({ entry: 'shots' }, JSON.parse(localStorage.getItem(PREFS_KEY)));
+      return Object.assign({ entry: 'shots', wake: true }, JSON.parse(localStorage.getItem(PREFS_KEY)));
     } catch (e) {
-      return { entry: 'shots' };
+      return { entry: 'shots', wake: true };
     }
   }
   let prefs = loadPrefs();
@@ -90,6 +90,35 @@
   const inProgress = () => sortedRounds().filter((r) => !r.finished);
   const resultLabel = (res) => ({ drop: 'Penalty drop', sd: 'OB / lost' }[res] || S.RESULTS[res] || res);
 
+  // ---------- keep the screen awake while scoring ----------
+  const wake = { lock: null, pending: false };
+  const wakeSupported = () => 'wakeLock' in navigator;
+  async function updateWakeLock() {
+    const want = prefs.wake !== false && location.hash.startsWith('#play/') && document.visibilityState === 'visible';
+    if (want && !wake.lock && !wake.pending && wakeSupported()) {
+      wake.pending = true;
+      try {
+        const lock = await navigator.wakeLock.request('screen');
+        wake.lock = lock;
+        lock.addEventListener('release', () => {
+          if (wake.lock === lock) wake.lock = null;
+          showSaveStatus();
+        });
+      } catch (e) {
+        /* refused (e.g. low battery mode) – the phone just sleeps as usual */
+      } finally {
+        wake.pending = false;
+      }
+      // the page may have been left while we were waiting
+      if (wake.lock && !location.hash.startsWith('#play/')) updateWakeLock();
+    } else if (!want && wake.lock) {
+      const lock = wake.lock;
+      wake.lock = null;
+      lock.release().catch(() => {});
+    }
+    showSaveStatus();
+  }
+
   // ---------- routing ----------
   function route(keepScroll) {
     const parts = (location.hash.slice(1) || 'rounds').split('/');
@@ -111,8 +140,15 @@
       sync: renderSync,
       backup: renderBackup,
     }[name] || renderRounds;
+    if (name !== 'play') {
+      cancelAdvance();
+      play.key = null;
+      clearTimeout(undo.timer);
+      undo.msg = null;
+    }
     render(parts[1], parts[2]);
     if (!keepScroll) window.scrollTo(0, 0);
+    updateWakeLock();
   }
   function rerender() {
     const a = document.activeElement;
@@ -212,7 +248,13 @@
 
   // ---------- play: one hole at a time ----------
   // UI-only state for the hole on screen.
-  const play = { key: null, club: null, edit: null, mode: {}, extra: {} };
+  const play = { key: null, club: null, edit: null, mode: {}, extra: {}, autoNext: false, timer: null };
+  const AUTO_NEXT_MS = 3000;
+  function cancelAdvance() {
+    clearTimeout(play.timer);
+    play.timer = null;
+    play.autoNext = false;
+  }
 
   function holeMode(r, i) {
     const h = r.holes[i];
@@ -230,7 +272,10 @@
     const i = hn - 1;
     const h = r.holes[i];
     const key = r.id + ':' + i;
-    if (play.key !== key) Object.assign(play, { key, club: null, edit: null, extra: {} });
+    if (play.key !== key) {
+      cancelAdvance();
+      Object.assign(play, { key, club: null, edit: null, extra: {} });
+    }
     const t = S.roundTotals(r);
     const mode = holeMode(r, i);
     const last = hn === r.holes.length;
@@ -252,7 +297,7 @@
           })
           .join('')}
       </nav>
-      <section class="card hole-card" id="hole-body">${mode === 'shots' ? shotPanel(h) : quickPanel(h)}</section>
+      <section class="card hole-card" id="hole-body">${mode === 'shots' ? shotPanel(h, r, i) : quickPanel(h, last)}</section>
       <div class="savebar">
         <div class="savebar-btns">
           <button type="button" class="nav-btn" id="prev" ${hn === 1 ? 'disabled' : ''} aria-label="Previous hole">‹ ${hn > 1 ? hn - 1 : ''}</button>
@@ -263,23 +308,56 @@
               : `<button type="button" class="nav-btn" id="next" aria-label="Next hole">${hn + 1} ›</button>`
           }
         </div>
+        <div class="undo-slot" id="undo-slot"></div>
         <div class="save-status" id="save-status"></div>
       </div>`;
     showSaveStatus();
+    showUndo();
     const cur = view.querySelector('.strip .current');
     if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'center' });
 
-    const changed = () => {
+    if (play.autoNext && !play.timer) {
+      play.timer = setTimeout(() => {
+        const stillHere = play.key === key && play.autoNext;
+        cancelAdvance();
+        if (stillHere) go(`play/${r.id}/${hn + 1}`);
+      }, AUTO_NEXT_MS);
+    }
+
+    let before = null; // hole as it was before this tap, for Undo
+    const changed = (msg) => {
       S.applyShots(h);
       touch(r);
       save();
+      if (msg && before) offerUndo(msg, r.id, i, before);
       renderPlay(r.id, hn);
+    };
+    const goNext = () => {
+      cancelAdvance();
+      saveNow();
+      go(`play/${r.id}/${hn + 1}`);
+    };
+    const finishRound = () => {
+      cancelAdvance();
+      const missing = r.holes.filter((x) => x.strokes == null).length;
+      if (!r.finished && missing && !confirm(`${missing} hole${missing > 1 ? 's have' : ' has'} no score yet. Finish the round anyway?`)) return;
+      r.finished = true;
+      touch(r);
+      saveNow();
+      hideToast();
+      go('round/' + r.id);
     };
 
     view.querySelector('#hole-body').addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
       const d = b.dataset;
+      // Any tap on the hole stops a pending move to the next hole.
+      cancelAdvance();
+      if (d.next != null) return goNext();
+      if (d.finish != null) return finishRound();
+      if (d.stay != null) return renderPlay(r.id, hn);
+      before = JSON.stringify(h);
       const shots = (h.shots = S.shotsOf(h));
       if (d.mode) {
         play.mode[key] = d.mode;
@@ -289,7 +367,7 @@
       if (d.club !== undefined) {
         if (play.edit != null) {
           shots[play.edit].club = d.club || null;
-          return changed();
+          return changed('Shot updated');
         }
         play.club = d.club;
         return renderPlay(r.id, hn);
@@ -298,21 +376,29 @@
         // optional strike / direction / pace detail: tap again to clear
         const [field, val] = d.x.split(':');
         const target = play.edit != null ? shots[play.edit] : play.extra;
-        if (target[field] === val) delete target[field];
+        if (field === 'combo') {
+          // "Good & straight" in one tap (tap again to clear both)
+          if (target.strike === 'good' && target.dir === 'S') delete target.strike, delete target.dir;
+          else Object.assign(target, { strike: 'good', dir: 'S' });
+        } else if (target[field] === val) delete target[field];
         else target[field] = val;
-        return play.edit != null ? changed() : renderPlay(r.id, hn);
+        return play.edit != null ? changed('Shot updated') : renderPlay(r.id, hn);
       }
       if (d.result) {
-        if (play.edit != null) shots[play.edit].result = d.result;
-        else {
-          const shot = { club: play.club || null, result: d.result };
-          // a holed putt needs no pace/line
-          if (!(play.club === 'Putter' && d.result === 'holed')) Object.assign(shot, play.extra);
-          shots.push(shot);
-          play.club = null;
-          play.extra = {};
+        if (play.edit != null) {
+          shots[play.edit].result = d.result;
+          return changed('Shot updated');
         }
-        return changed();
+        const shot = { club: play.club || null, result: d.result };
+        // a holed putt needs no pace/line
+        if (!(play.club === 'Putter' && d.result === 'holed')) Object.assign(shot, play.extra);
+        shots.push(shot);
+        play.club = null;
+        play.extra = {};
+        const no = S.strokeNumbers(shots)[shots.length - 1];
+        // Holed out: move on to the next hole after a short pause.
+        if (d.result === 'holed' && !last) play.autoNext = true;
+        return changed(`Shot ${no}: ${shot.club || '—'} → ${resultLabel(d.result)}`);
       }
       if (d.cancel != null) {
         play.club = null;
@@ -329,7 +415,7 @@
         shots.splice(d.undo != null ? shots.length - 1 : play.edit, 1);
         play.edit = null;
         if (!shots.length) Object.assign(h, { strokes: null, putts: null, fairway: null, penalties: [] });
-        return changed();
+        return changed(d.undo != null ? 'Last shot removed' : 'Shot deleted');
       }
       // --- quick entry ---
       if (d.field) {
@@ -338,26 +424,26 @@
         const v = h[d.field] == null ? (delta < 0 ? start - 1 : start) : h[d.field] + delta;
         h[d.field] = Math.max(d.field === 'strokes' ? 1 : 0, Math.min(15, v));
         if (h.putts != null && h.strokes != null && h.putts > h.strokes) h.putts = h.strokes;
-        return changed();
+        return changed(`Hole ${hn}: ${h.strokes ?? '–'} strokes, ${h.putts ?? '–'} putts`);
       }
       if (d.fw) {
         const val = d.fw === 'hit';
         h.fairway = h.fairway === val ? null : val;
-        return changed();
+        return changed(h.fairway == null ? 'Fairway cleared' : h.fairway ? 'Fairway hit' : 'Fairway missed');
       }
       if (d.pen) {
         h.penalties = S.penaltiesOf(h).concat({ type: d.pen });
         h.strokes = h.strokes == null ? h.par + 1 : Math.min(15, h.strokes + 1);
-        return changed();
+        return changed(`${S.PENALTY_TYPES[d.pen]} penalty added`);
       }
       if (d.unpen != null) {
         h.penalties = S.penaltiesOf(h).filter((_, k) => k !== Number(d.unpen));
         if (h.strokes != null) h.strokes = Math.max(1, h.strokes - 1);
-        return changed();
+        return changed('Penalty removed');
       }
       if (d.clear != null) {
         Object.assign(h, { strokes: null, putts: null, fairway: null, penalties: [], shots: [] });
-        return changed();
+        return changed('Hole cleared');
       }
     });
 
@@ -378,30 +464,59 @@
     };
     view.querySelector('#save-btn').addEventListener('click', (e) => saveNow(e.currentTarget));
     view.querySelector('#prev').addEventListener('click', () => {
+      cancelAdvance();
       saveNow();
       go(`play/${r.id}/${hn - 1}`);
     });
     const next = view.querySelector('#next');
-    if (next)
-      next.addEventListener('click', () => {
-        saveNow();
-        go(`play/${r.id}/${hn + 1}`);
-      });
+    if (next) next.addEventListener('click', goNext);
     const fin = view.querySelector('#finish');
-    if (fin)
-      fin.addEventListener('click', () => {
-        const missing = r.holes.filter((x) => x.strokes == null).length;
-        if (!r.finished && missing && !confirm(`${missing} hole${missing > 1 ? 's have' : ' has'} no score yet. Finish the round anyway?`)) return;
-        r.finished = true;
-        touch(r);
-        saveNow();
-        go('round/' + r.id);
-      });
+    if (fin) fin.addEventListener('click', finishRound);
   }
 
-  function shotPanel(h) {
+  // ---------- undo bar (shown in the bottom bar of the hole screen) ----------
+  const undo = { msg: null, roundId: null, holeIndex: null, holeBefore: null, timer: null };
+  function hideToast() {
+    clearTimeout(undo.timer);
+    undo.msg = null;
+    showUndo();
+  }
+  function showUndo() {
+    const slot = document.getElementById('undo-slot');
+    if (!slot) return;
+    if (!undo.msg) {
+      slot.hidden = true;
+      slot.innerHTML = '';
+      return;
+    }
+    slot.hidden = false;
+    slot.innerHTML = `<span class="toast-msg">✓ ${esc(undo.msg)}</span><button type="button" class="toast-undo">Undo</button>`;
+    slot.querySelector('.toast-undo').addEventListener('click', () => {
+      const { roundId, holeIndex, holeBefore } = undo;
+      hideToast();
+      const rr = findRound(roundId);
+      if (!rr) return;
+      rr.holes[holeIndex] = JSON.parse(holeBefore);
+      touch(rr);
+      save();
+      cancelAdvance();
+      play.key = null; // fresh state for that hole
+      go(`play/${roundId}/${holeIndex + 1}`);
+    });
+  }
+  // Show what just changed, with an Undo that puts the hole back exactly as
+  // it was (even after the app has moved on to the next hole).
+  function offerUndo(msg, roundId, holeIndex, holeBefore) {
+    Object.assign(undo, { msg, roundId, holeIndex, holeBefore });
+    clearTimeout(undo.timer);
+    undo.timer = setTimeout(hideToast, 6000);
+    showUndo();
+  }
+
+  function shotPanel(h, r, i) {
     const shots = S.shotsOf(h);
     const nums = S.strokeNumbers(shots);
+    const last = i === r.holes.length - 1;
     const holed = shots.length && S.isHoled(h);
     const lastRes = shots.length ? shots[shots.length - 1].result : null;
     const list = shots.length
@@ -420,21 +535,31 @@
       const s = shots[play.edit];
       panel = `<div class="panel">
         <div class="panel-title">Edit shot ${nums[play.edit]}</div>
-        ${clubGrid(s.club, false, true)}
+        ${clubGrid(s.club, [], true)}
         ${resultGrid(s.club, s.result)}
         ${extrasGrid(s.club, s)}
         <div class="row-btns"><button type="button" class="danger" data-delete-shot>Delete shot</button><button type="button" class="primary" data-cancel>Done</button></div>
       </div>`;
     } else if (holed) {
       panel = `<div class="holed">✓ Holed out in <strong>${h.strokes}</strong> <span class="topar ${toParClass(h.strokes - h.par)}">(${S.scoreName(h.strokes, h.par)})</span>
-        <div class="muted small">Tap a shot above to change it.</div></div>`;
+        ${play.autoNext ? `<div class="countdown" style="--ms:${AUTO_NEXT_MS}ms"><i></i></div><div class="muted small">Moving to hole ${i + 2}…</div>` : ''}
+        <div class="row-btns">
+          ${
+            last
+              ? '<button type="button" class="primary big" data-finish style="grid-column:1/-1">Finish round</button>'
+              : `${play.autoNext ? '<button type="button" data-stay>Stay here</button>' : `<span class="muted small" style="align-self:center">Tap a shot to change it</span>`}<button type="button" class="primary big" data-next>Hole ${i + 2} ›</button>`
+          }
+        </div></div>`;
     } else if (!play.club) {
       const n = shots.length ? nums[shots.length - 1] + (lastRes === 'drop' || lastRes === 'sd' ? 2 : 1) : 1;
       const where = !shots.length ? 'off the tee' : lastRes === 'green' ? 'on the green' : lastRes === 'sd' ? 'replaying from the same spot' : lastRes === 'drop' ? 'after the drop' : `from the ${resultLabel(lastRes).toLowerCase()}`;
+      const lies = S.shotLies(shots);
+      const from = !shots.length ? 'tee' : lastRes === 'sd' ? lies[shots.length - 1] : lastRes;
+      const usual = S.suggestClubs(data.rounds, { courseId: r.courseId, hole: i, par: h.par, from }, bag());
       panel = `<div class="panel">
         <div class="panel-title">Shot ${n} <span class="muted">· ${where}</span></div>
         <div class="panel-sub">Which club?</div>
-        ${clubGrid(null, lastRes === 'green', false)}
+        ${clubGrid(null, usual, false)}
       </div>`;
     } else {
       panel = `<div class="panel">
@@ -452,11 +577,16 @@
       </div>`;
   }
 
-  function clubGrid(selected, onGreen, editing) {
-    let clubs = bag().slice();
-    if (onGreen && clubs.includes('Putter')) clubs = ['Putter'].concat(clubs.filter((c) => c !== 'Putter'));
-    return `<div class="clubs">${clubs
-      .map((c) => `<button type="button" class="${c === selected ? 'sel' : ''} ${onGreen && c === 'Putter' ? 'suggest' : ''}" data-club="${esc(c)}">${esc(c)}</button>`)
+  // `usual`: clubs you normally hit from here, shown big above the full bag
+  // (which stays in the same order every time so it's easy to find a club).
+  function clubGrid(selected, usual, editing) {
+    const top = usual.length
+      ? `<div class="usual"><span class="xlbl">Usual from here</span><div class="usual-btns">${usual
+          .map((c) => `<button type="button" data-club="${esc(c)}">${esc(c)}</button>`)
+          .join('')}</div></div>`
+      : '';
+    return `${top}<div class="clubs">${bag()
+      .map((c) => `<button type="button" class="${c === selected ? 'sel' : ''}" data-club="${esc(c)}">${esc(c)}</button>`)
       .join('')}<button type="button" class="unknown ${editing && !selected ? 'sel' : ''}" data-club="">Not sure</button></div>`;
   }
 
@@ -464,10 +594,13 @@
     const row = (label, field, opts) => `<div class="xrow"><span class="xlbl">${label}</span><div class="xchips">${Object.entries(opts)
       .map(([k, l]) => `<button type="button" class="xchip ${v[field] === k ? 'sel' : ''} ${k === 'good' || k === 'S' ? 'ok' : ''}" data-x="${field}:${k}" aria-pressed="${v[field] === k}">${l}</button>`)
       .join('')}</div></div>`;
+    const both = v.strike === 'good' && v.dir === 'S';
     const rows =
       club === 'Putter'
         ? row('Pace', 'pace', S.PUTT_PACE) + row('Line', 'dir', S.PUTT_LINE)
-        : row('Strike', 'strike', S.STRIKES) + row('Direction', 'dir', { L: '← Left', S: 'Straight', R: 'Right →' });
+        : `<button type="button" class="xchip combo ${both ? 'sel' : ''}" data-x="combo:1" aria-pressed="${both}">✓ Good &amp; straight</button>` +
+          row('Strike', 'strike', S.STRIKES) +
+          row('Direction', 'dir', { L: '← Left', S: 'Straight', R: 'Right →' });
     return `<div class="extras">${rows}<div class="muted small">Optional – leave blank if you're not sure.</div></div>`;
   }
 
@@ -491,7 +624,7 @@
       .join('')}</div>`;
   }
 
-  function quickPanel(h) {
+  function quickPanel(h, last) {
     const stepper = (field, label) => `
       <div class="stepper big"><span class="lbl">${label}</span>
         <button type="button" data-field="${field}" data-delta="-1" aria-label="${label} minus">−</button>
@@ -517,6 +650,13 @@
           </div>
         </div>
       </div>
+      ${
+        h.strokes != null
+          ? last
+            ? '<button type="button" class="primary big block" data-finish style="margin-top:14px">Finish round</button>'
+            : `<button type="button" class="primary big block" data-next style="margin-top:14px">Done – hole ${Number(play.key.split(':')[1]) + 2} ›</button>`
+          : ''
+      }
       <div class="hole-foot">
         ${h.strokes != null ? '<button type="button" class="link small" data-clear>Clear hole</button>' : '<span></span>'}
         <button type="button" class="link small" data-mode="shots">Track shots &amp; clubs instead</button>
@@ -531,7 +671,7 @@
       return;
     }
     const local = saveState.at ? `✓ Saved on this phone at ${fmtTime(saveState.at)}` : '✓ Every tap is saved automatically';
-    el.innerHTML = `${local}${syncCfg ? ` · ${syncState.busy ? 'syncing…' : syncState.error ? '<span class="err">sync failed</span>' : 'synced'}` : ''}`;
+    el.innerHTML = `${local}${syncCfg ? ` · ${syncState.busy ? 'syncing…' : syncState.error ? '<span class="err">sync failed</span>' : 'synced'}` : ''}${wake.lock ? ' · screen stays on' : ''}`;
   }
 
   // ---------- round detail ----------
@@ -639,12 +779,20 @@
         <li><a class="list-item" href="#backup"><div><strong>Backup</strong><div class="sub">Export or import a file</div></div><span class="chev">›</span></a></li>
       </ul>
       <div class="card">
+        <label class="toggle"><input type="checkbox" id="wake-pref" ${prefs.wake !== false ? 'checked' : ''} ${wakeSupported() ? '' : 'disabled'}>
+          <span><strong>Keep screen on while scoring</strong><small>${wakeSupported() ? 'Stops your phone locking between shots. Uses a little more battery.' : "This browser doesn't support it."}</small></span></label>
+      </div>
+      <div class="card">
         <strong>Default scoring</strong>
         <div class="seg" style="margin-top:8px">
           <label><input type="radio" name="entry" value="shots" ${prefs.entry === 'shots' ? 'checked' : ''}><span>Shot by shot</span></label>
           <label><input type="radio" name="entry" value="quick" ${prefs.entry === 'quick' ? 'checked' : ''}><span>Quick score</span></label>
         </div>
       </div>`;
+    view.querySelector('#wake-pref').addEventListener('change', (e) => {
+      prefs.wake = e.target.checked;
+      savePrefs();
+    });
     view.querySelectorAll('input[name=entry]').forEach((el) =>
       el.addEventListener('change', () => {
         prefs.entry = el.value;
@@ -1098,6 +1246,8 @@
   window.addEventListener('offline', setSyncStatus);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') scheduleSync(0);
+    // the phone drops the wake lock when the app is backgrounded
+    updateWakeLock();
   });
   // Another tab/window of the app saved: merge its data in so neither copy
   // overwrites the other's changes.

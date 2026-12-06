@@ -172,3 +172,35 @@ test('putt misses by pace and line', () => {
   assert.deepEqual(p.pace, { short: 2, good: 0, long: 1 });
   assert.equal(p.lineN, 2);
 });
+
+test('shotLies tracks where each shot was played from', () => {
+  assert.deepEqual(
+    S.shotLies([{ result: 'sd' }, { result: 'fairway' }, { result: 'green' }, { result: 'holed' }]),
+    ['tee', 'tee', 'fairway', 'green']
+  );
+});
+
+test('suggestClubs prefers the same hole, then the same situation', () => {
+  const bag = ['Driver', '3W', '6i', '7i', '8i', 'PW', 'Putter'];
+  const rounds = [
+    { courseId: 'c1', updatedAt: 1, holes: [
+      { par: 3, shots: [{ club: '7i', result: 'green' }] },
+      { par: 3, shots: [{ club: '8i', result: 'green' }] },
+      { par: 4, shots: [{ club: '3W', result: 'fairway' }, { club: 'PW', result: 'green' }] },
+    ] },
+    { courseId: 'c2', updatedAt: 2, holes: [
+      { par: 3, shots: [{ club: '8i', result: 'green' }] },
+      { par: 3, shots: [{ club: '8i', result: 'rough' }] },
+    ] },
+  ];
+  // Hole 1 at course c1 (a par 3): 7i was hit there before, so it leads.
+  assert.deepEqual(S.suggestClubs(rounds, { courseId: 'c1', hole: 0, par: 3, from: 'tee' }, bag), ['7i', '8i']);
+  // A par 3 elsewhere: 8i is the most common par-3 tee club.
+  assert.equal(S.suggestClubs(rounds, { courseId: 'c9', hole: 0, par: 3, from: 'tee' }, bag)[0], '8i');
+  // Par 4 tee: 3W from history, Driver added as a starting point.
+  assert.deepEqual(S.suggestClubs(rounds, { courseId: 'c9', hole: 5, par: 4, from: 'tee' }, bag), ['3W', 'Driver']);
+  // On the green with no putting history: Putter.
+  assert.deepEqual(S.suggestClubs(rounds, { from: 'green', par: 4 }, bag), ['Putter']);
+  // Clubs no longer in the bag are never suggested.
+  assert.deepEqual(S.suggestClubs(rounds, { courseId: 'c1', hole: 0, par: 3, from: 'tee' }, ['Driver', 'Putter']), []);
+});
