@@ -87,6 +87,18 @@
     return i === -1 ? r.holes.length : i + 1;
   };
   const allHoled = (r) => r.holes.every((h) => S.isHoled(h));
+  // Holes recorded shot by shot where no shot is marked "Holed" yet. They
+  // don't count towards the score until they are, so we flag them loudly.
+  const unfinishedHoles = (r) => r.holes.map((h, j) => (S.shotsOf(h).length && !S.isHoled(h) ? j : -1)).filter((j) => j >= 0);
+  const holeList = (js) => (js.length === 1 ? `hole ${js[0] + 1}` : `holes ${js.slice(0, -1).map((j) => j + 1).join(', ')} and ${js[js.length - 1] + 1}`);
+  function unfinishedWarning(r, except) {
+    const js = unfinishedHoles(r).filter((j) => j !== except);
+    if (!js.length) return '';
+    return `<div class="warn" role="alert">
+      <div>⚠ <strong>${holeList(js).replace(/^h/, 'H')} ${js.length > 1 ? "aren't" : "isn't"} counted</strong> – no shot is marked <em>Holed</em>. Add the last putt (or edit the last shot to Holed).</div>
+      <div class="warn-links">${js.map((j) => `<a class="btn" href="#play/${r.id}/${j + 1}">Fix hole ${j + 1} ›</a>`).join('')}</div>
+    </div>`;
+  }
   const inProgress = () => sortedRounds().filter((r) => !r.finished);
   const resultLabel = (res) => ({ drop: 'Penalty drop', sd: 'OB / lost' }[res] || S.RESULTS[res] || res);
 
@@ -166,7 +178,7 @@
     const t = S.roundTotals(r);
     return `<li><a class="list-item" href="#round/${r.id}">
       <div><strong>${esc(r.courseName)}</strong>
-        <div class="sub">${fmtDate(r.date)} · ${r.holes.length} holes${t.holesPlayed < r.holes.length ? ` · thru ${t.holesPlayed}` : ''}</div></div>
+        <div class="sub">${fmtDate(r.date)} · ${r.holes.length} holes${t.holesPlayed < r.holes.length ? ` · thru ${t.holesPlayed}` : ''}${unfinishedHoles(r).length ? ` · <span class="warn-text">⚠ ${holeList(unfinishedHoles(r))} not finished</span>` : ''}</div></div>
       <div class="score">${t.holesPlayed ? t.strokes : '–'}
         <div class="sub topar ${toParClass(t.toPar)}">${t.holesPlayed ? S.formatToPar(t.toPar) : ''}</div></div>
     </a></li>`;
@@ -293,10 +305,11 @@
           .map((x, j) => {
             const live = S.shotsOf(x).length && !S.isHoled(x);
             const cls = live ? 'live' : x.strokes != null ? S.scoreName(x.strokes, x.par) : '';
-            return `<a href="#play/${r.id}/${j + 1}" class="${cls} ${j === i ? 'current' : ''}" aria-label="Hole ${j + 1}${x.strokes != null ? ', ' + x.strokes : ''}"><b>${j + 1}</b><span>${x.strokes ?? '·'}</span></a>`;
+            return `<a href="#play/${r.id}/${j + 1}" class="${cls} ${j === i ? 'current' : ''}" aria-label="Hole ${j + 1}${live ? ', not finished' : x.strokes != null ? ', ' + x.strokes : ''}"><b>${j + 1}</b><span>${live ? '!' : x.strokes ?? '·'}</span></a>`;
           })
           .join('')}
       </nav>
+      ${unfinishedWarning(r, i)}
       <section class="card hole-card" id="hole-body">${mode === 'shots' ? shotPanel(h, r, i) : quickPanel(h, last)}</section>
       <div class="savebar">
         <div class="savebar-btns">
@@ -339,8 +352,15 @@
     };
     const finishRound = () => {
       cancelAdvance();
-      const missing = r.holes.filter((x) => x.strokes == null).length;
-      if (!r.finished && missing && !confirm(`${missing} hole${missing > 1 ? 's have' : ' has'} no score yet. Finish the round anyway?`)) return;
+      const missing = r.holes.map((x, j) => (x.strokes == null ? j : -1)).filter((j) => j >= 0);
+      const open = unfinishedHoles(r);
+      const problems = [];
+      if (open.length) problems.push(`${holeList(open).replace(/^h/, 'H')} ${open.length > 1 ? 'have' : 'has'} shots but nothing marked Holed, so ${open.length > 1 ? "they won't" : "it won't"} count.`);
+      if (missing.length) problems.push(`${holeList(missing).replace(/^h/, 'H')} ${missing.length > 1 ? 'have' : 'has'} no score.`);
+      if (problems.length && !confirm(`${problems.join('\n')}\n\nFinish the round anyway?`)) {
+        if (open.length) go(`play/${r.id}/${open[0] + 1}`);
+        return;
+      }
       r.finished = true;
       touch(r);
       saveNow();
@@ -694,6 +714,7 @@
     view.innerHTML = `
       <div class="section-head"><h2>${esc(r.courseName)}</h2>${r.finished ? '' : '<span class="badge">In progress</span>'}</div>
       <p class="muted" style="margin-top:-8px">${fmtDate(r.date)}</p>
+      ${unfinishedWarning(r, -1)}
       <div class="tiles">
         <div class="tile"><div class="v">${t.strokes || '–'} <span class="topar ${toParClass(t.toPar)}" style="font-size:1rem">${t.holesPlayed ? S.formatToPar(t.toPar) : ''}</span></div><div class="k">Score (${t.holesPlayed}/${r.holes.length} holes)</div></div>
         <div class="tile"><div class="v">${t.putts ?? '–'}</div><div class="k">Putts</div></div>
@@ -709,7 +730,14 @@
         <table class="scorecard">
           ${row('Hole', (h, i) => `<th>${i + 1}</th>`)}
           ${row('Par', (h) => `<td>${h.par}</td>`, sumOf('par'))}
-          ${row('Score', (h) => `<td class="${h.strokes != null ? S.scoreName(h.strokes, h.par) : ''}">${h.strokes ?? ''}</td>`, sumOf('strokes'))}
+          ${row(
+            'Score',
+            (h) =>
+              S.shotsOf(h).length && !S.isHoled(h)
+                ? `<td class="live" title="Not finished – no shot marked Holed">${h.strokes}?</td>`
+                : `<td class="${h.strokes != null ? S.scoreName(h.strokes, h.par) : ''}">${h.strokes ?? ''}</td>`,
+            (hs) => sumOf('strokes')(hs.filter((h) => !S.shotsOf(h).length || S.isHoled(h)))
+          )}
           ${row('Putts', (h) => `<td>${h.putts ?? ''}</td>`, sumOf('putts'))}
           ${row('FW', (h) => `<td>${h.par < 4 ? '' : h.fairway === true ? '✓' : h.fairway === false ? '✗' : ''}</td>`, () => '')}
           ${row('GIR', (h) => `<td>${h.putts != null && h.strokes != null ? (S.isGir(h) ? '●' : '○') : ''}</td>`, () => '')}

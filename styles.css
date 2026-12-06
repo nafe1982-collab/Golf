@@ -167,7 +167,6 @@ input[type=number] { width: 7rem; }
 }
 .strip a b { font-weight: 600; }
 .strip a span { font-size: 1rem; font-weight: 700; color: var(--text); }
-.strip a.live span { color: var(--muted); font-style: italic; }
 .strip a.current { border: 2px solid var(--accent); background: var(--accent-soft); }
 .strip a.birdie span, .strip a.eagle span, .strip a.ace span { color: var(--under); }
 .strip a.bogey span, .strip a.double\+ span { color: var(--over); }
@@ -328,3 +327,13 @@ table.scorecard, table.clubtable { border-collapse: collapse; font-size: .85rem;
 .toggle { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .toggle input { width: 22px; height: 22px; min-height: 0; margin-top: 2px; accent-color: var(--accent); }
 .toggle small { display: block; color: var(--muted); font-size: .8rem; }
+
+/* holes with shots but nothing marked Holed */
+.warn { background: var(--pen-bg); border: 1.5px solid var(--pen); color: var(--text); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: .9rem; }
+.warn strong { color: var(--pen); }
+.warn-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.warn-links .btn { min-height: 38px; padding: 6px 12px; border-color: var(--pen); color: var(--pen); }
+.warn-text { color: var(--pen); font-weight: 600; }
+.strip a.live { border: 2px dashed var(--pen); }
+.strip a.live span { color: var(--pen); font-style: normal; }
+.scorecard td.live { color: var(--pen); font-style: italic; }
