@@ -337,3 +337,20 @@ table.scorecard, table.clubtable { border-collapse: collapse; font-size: .85rem;
 .strip a.live { border: 2px dashed var(--pen); }
 .strip a.live span { color: var(--pen); font-style: normal; }
 .scorecard td.live { color: var(--pen); font-style: italic; }
+
+/* ---------- Stableford, pick up, stroke index ---------- */
+.pts-pill { display: inline-block; font-size: .8rem; font-weight: 700; padding: 2px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: middle; }
+.pickup-hint { display: flex; align-items: center; gap: 10px; background: var(--surface-2); border: 1.5px dashed var(--muted); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; font-size: .9rem; }
+.pickup-hint > div { flex: 1; }
+.pickup-hint button { flex: none; }
+.pickup-note { background: var(--surface-2); border-radius: 10px; padding: 8px 12px; font-size: .85rem; }
+.shot.pickup { background: var(--surface); border: 1.5px dashed var(--border); }
+.scorecard sup { font-size: .55rem; margin-left: 1px; color: var(--muted); }
+.scorecard td.pts { font-weight: 700; }
+.hint { font-size: .8rem; color: var(--muted); }
+.par-cell { display: grid; gap: 3px; font-size: .75rem; color: var(--muted); }
+.par-cell input { width: 100%; min-height: 36px; padding: 4px 6px; font-size: .9rem; }
+.par-cell select { width: 100%; }
+.si-wrap { display: flex; align-items: center; gap: 4px; }
+.si-wrap > span { font-size: .7rem; font-weight: 700; color: var(--muted); }
+.si-wrap input { flex: 1; min-width: 0; }

@@ -26,6 +26,7 @@
     fairway: 'Fairway',
     rough: 'Rough',
     green: 'Green',
+    fringe: 'Fringe',
     holed: 'Holed',
     bunker: 'Bunker',
     recovery: 'Trees / other',
@@ -43,30 +44,50 @@
 
   // Holes entered shot by shot get their score, putts, fairway and penalties
   // derived from the shots. Holes with no shots keep whatever was typed in.
+  // "Picked up" is recorded as a marker at the end of the hole, not a stroke.
+  // It carries the score the hole is given (net double bogey).
+  const isPickup = (s) => s && s.result === 'pickup';
+  const realShots = (h) => shotsOf(h).filter((s) => !isPickup(s));
+
+  // Holes entered shot by shot get their score, putts, fairway and penalties
+  // derived from the shots. Holes with no shots keep whatever was typed in.
+  // Only putts played from the green count as putts.
   function applyShots(h) {
-    const shots = shotsOf(h);
-    if (!shots.length) return h;
+    const all = shotsOf(h);
+    if (!all.length) return h;
+    const shots = realShots(h);
+    const lies = shotLies(shots);
     h.penalties = shots.filter((s) => s.result === 'drop' || s.result === 'sd').map((s) => ({ type: s.result }));
     h.strokes = shots.length + h.penalties.length;
-    h.putts = shots.filter((s) => isPutter(s.club)).length;
-    const tee = shots[0].result;
-    h.fairway = h.par < 4 ? null : tee === 'fairway' || tee === 'green' || tee === 'holed';
+    h.putts = shots.filter((s, k) => isPutter(s.club) && lies[k] === 'green').length;
+    const last = all[all.length - 1];
+    if (isPickup(last)) {
+      h.pickedUp = true;
+      h.strokes = Math.max(h.strokes, last.score || 0);
+    } else delete h.pickedUp;
+    const tee = shots.length ? shots[0].result : null;
+    h.fairway = h.par < 4 || !tee ? null : tee === 'fairway' || tee === 'fringe' || tee === 'green' || tee === 'holed';
     return h;
   }
 
   // Stroke number each shot was played as (penalty strokes count too).
+  // A "picked up" marker has no stroke number.
   function strokeNumbers(shots) {
     let n = 0;
     return shots.map((s) => {
+      if (isPickup(s)) return null;
       const here = ++n;
       if (s.result === 'drop' || s.result === 'sd') n++;
       return here;
     });
   }
 
+  // A hole is finished once the ball is holed or the player picked up.
   const isHoled = (h) => {
     const shots = shotsOf(h);
-    return shots.length ? shots[shots.length - 1].result === 'holed' : isNum(h.strokes) && h.strokes > 0;
+    if (!shots.length) return isNum(h.strokes) && h.strokes > 0;
+    const r = shots[shots.length - 1].result;
+    return r === 'holed' || r === 'pickup';
   };
 
   function clubStats(rounds) {
@@ -201,9 +222,10 @@
     let paceN = 0;
     let lineN = 0;
     rounds.forEach((r) =>
-      r.holes.forEach((h) =>
-        shotsOf(h).forEach((s) => {
-          if (!isPutter(s.club) || s.result === 'holed') return;
+      r.holes.forEach((h) => {
+        const lies = shotLies(shotsOf(h));
+        shotsOf(h).forEach((s, k) => {
+          if (!isPutter(s.club) || s.result === 'holed' || lies[k] !== 'green') return;
           const p = PUTT_PACE[s.pace] ? s.pace : null;
           const l = PUTT_LINE[s.dir] ? s.dir : null;
           if (!p && !l) return;
@@ -211,8 +233,8 @@
           if (p) (paceN++, pace[p]++);
           if (l) (lineN++, line[l]++);
           if (p && l) grid[p][l]++;
-        })
-      )
+        });
+      })
     );
     return { n, paceN, lineN, pace, line, grid };
   }
@@ -242,9 +264,70 @@
 
   // Green in regulation: reached the green in (par - 2) strokes or fewer.
   function isGir(hole) {
+    const shots = realShots(hole);
+    if (shots.length) {
+      // On the green (or in the hole) within par minus two strokes.
+      const nums = strokeNumbers(shots);
+      const k = shots.findIndex((s) => s.result === 'green' || s.result === 'holed');
+      return k !== -1 && nums[k] <= hole.par - 2;
+    }
     if (!isNum(hole.strokes) || !isNum(hole.putts)) return false;
     return hole.strokes - hole.putts <= hole.par - 2;
   }
+
+  // ---- Handicap strokes and Stableford ----
+  // Course (playing) handicap from a handicap index, for this round's holes.
+  function courseHandicap(index, { holes, rating, slope }) {
+    if (!isNum(index)) return null;
+    const n = holes.length;
+    const par = sum(holes.map((h) => (typeof h === 'number' ? h : h.par)));
+    const idx = n === 9 ? index / 2 : index;
+    const r = isNum(rating) ? rating : par;
+    const sl = isNum(slope) ? slope : 113;
+    return Math.round(idx * (sl / 113) + (r - par));
+  }
+
+  // Handicap strokes received on each hole. Needs a stroke index on every
+  // hole to place the odd strokes; without one, only the strokes every hole
+  // gets are placed and the rest (`spare`) are left over.
+  function strokesReceived(round) {
+    const holes = round.holes;
+    const n = holes.length;
+    const hcp = isNum(round.playingHcp) ? Math.max(0, Math.round(round.playingHcp)) : 0;
+    const base = Math.floor(hcp / n);
+    const extra = hcp % n;
+    const haveSI = holes.every((h) => isNum(h.si));
+    if (!extra) return { recv: holes.map(() => base), spare: 0 };
+    if (!haveSI) return { recv: holes.map(() => base), spare: extra };
+    // rank the holes by stroke index (works for 9-hole rounds using 18-hole SIs)
+    const order = holes.map((h, i) => i).sort((a, b) => holes[a].si - holes[b].si);
+    const recv = holes.map(() => base);
+    order.slice(0, extra).forEach((i) => recv[i]++);
+    return { recv, spare: 0 };
+  }
+
+  const pointsFor = (strokes, par, recv) => Math.max(0, 2 + par + recv - strokes);
+
+  // Stableford points per hole (null if not played) and in total. Without
+  // stroke indexes, leftover handicap strokes are added to the total as an
+  // estimate (one point each, on holes where one more stroke would score).
+  function stableford(round) {
+    const { recv, spare } = strokesReceived(round);
+    const played = new Set(playedHoles(round));
+    const perHole = round.holes.map((h, i) => (played.has(h) ? pointsFor(h.strokes, h.par, recv[i]) : null));
+    let total = sum(perHole.filter(isNum));
+    let approx = false;
+    if (spare) {
+      const couldGain = round.holes.filter((h, i) => played.has(h) && h.strokes <= h.par + 2 + recv[i]).length;
+      const share = Math.round((spare * played.size) / round.holes.length);
+      total += Math.min(share, couldGain);
+      approx = true;
+    }
+    return { perHole, total, approx, recv, hasHandicap: isNum(round.playingHcp) };
+  }
+
+  // Score a picked-up hole is given: net double bogey.
+  const pickupScore = (par, recv) => par + 2 + (recv || 0);
 
   function scoreName(strokes, par) {
     const d = strokes - par;
@@ -329,7 +412,7 @@
     };
   }
 
-  const api = { shotLies, suggestClubs, STRIKES, DIRS, PUTT_PACE, PUTT_LINE, strikeSummary, puttSummary, ALL_CLUBS, DEFAULT_BAG, RESULTS, shotsOf, applyShots, strokeNumbers, isHoled, clubStats, PENALTY_TYPES, penaltiesOf, roundTotals, isGir, scoreName, formatToPar, differential, handicapIndex, overallStats };
+  const api = { isPickup, courseHandicap, strokesReceived, stableford, pickupScore, shotLies, suggestClubs, STRIKES, DIRS, PUTT_PACE, PUTT_LINE, strikeSummary, puttSummary, ALL_CLUBS, DEFAULT_BAG, RESULTS, shotsOf, applyShots, strokeNumbers, isHoled, clubStats, PENALTY_TYPES, penaltiesOf, roundTotals, isGir, scoreName, formatToPar, differential, handicapIndex, overallStats };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GolfStats = api;
 })(typeof window !== 'undefined' ? window : globalThis);

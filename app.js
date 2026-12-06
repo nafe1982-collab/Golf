@@ -100,7 +100,7 @@
     </div>`;
   }
   const inProgress = () => sortedRounds().filter((r) => !r.finished);
-  const resultLabel = (res) => ({ drop: 'Penalty drop', sd: 'OB / lost' }[res] || S.RESULTS[res] || res);
+  const resultLabel = (res) => ({ drop: 'Penalty drop', sd: 'OB / lost', pickup: 'Picked up' }[res] || S.RESULTS[res] || res);
 
   // ---------- keep the screen awake while scoring ----------
   const wake = { lock: null, pending: false };
@@ -180,7 +180,7 @@
       <div><strong>${esc(r.courseName)}</strong>
         <div class="sub">${fmtDate(r.date)} · ${r.holes.length} holes${t.holesPlayed < r.holes.length ? ` · thru ${t.holesPlayed}` : ''}${unfinishedHoles(r).length ? ` · <span class="warn-text">⚠ ${holeList(unfinishedHoles(r))} not finished</span>` : ''}</div></div>
       <div class="score">${t.holesPlayed ? t.strokes : '–'}
-        <div class="sub topar ${toParClass(t.toPar)}">${t.holesPlayed ? S.formatToPar(t.toPar) : ''}</div></div>
+        <div class="sub topar ${toParClass(t.toPar)}">${t.holesPlayed ? `${S.formatToPar(t.toPar)} · ${ptsText(S.stableford(r))}` : ''}</div></div>
     </a></li>`;
   }
   function renderRounds() {
@@ -209,6 +209,10 @@
   // ---------- new round ----------
   function renderNew() {
     const courses = data.courses.slice().sort((a, b) => a.name.localeCompare(b.name));
+    // Prefill: the handicap they last typed, else the app's own estimate.
+    const est = S.handicapIndex(data.rounds);
+    const hcpDefault =
+      prefs.hcp != null ? { value: prefs.hcp, source: '' } : est != null ? { value: est, source: 'Estimated from your rounds.' } : { value: null, source: '' };
     view.innerHTML = `
       <h2>New round</h2>
       <form class="card" id="new-form">
@@ -220,6 +224,10 @@
           </select>
         </label>
         <label class="field">Date<input type="date" name="date" value="${today()}" required></label>
+        <label class="field">Handicap <span class="muted small">(optional – for Stableford points)</span>
+          <input type="number" name="hcp" step="0.1" min="-10" max="54" inputmode="decimal" value="${hcpDefault.value ?? ''}" placeholder="Leave blank to play off scratch">
+          <span class="hint" id="hcp-hint"></span>
+        </label>
         <fieldset class="field seg-field">
           <legend>Scoring</legend>
           <div class="seg">
@@ -230,16 +238,38 @@
         <button class="primary big block" type="submit">Tee off</button>
         <p class="muted center small">Playing somewhere new? <a href="#course/new">Add the course</a> first so par is right.</p>
       </form>`;
-    view.querySelector('#new-form').addEventListener('submit', (e) => {
+    const form = view.querySelector('#new-form');
+    const pickCourse = (cid) =>
+      cid === '__quick18'
+        ? { id: null, name: 'Unnamed course', holes: [4, 4, 3, 4, 5, 4, 3, 4, 5, 4, 4, 3, 4, 5, 4, 3, 4, 5] }
+        : cid === '__quick9'
+          ? { id: null, name: 'Unnamed course', holes: [4, 4, 3, 4, 5, 4, 3, 4, 5] }
+          : findCourse(cid);
+    // Explain what the handicap means for this course, as it's typed.
+    const updateHint = () => {
+      const idx = parseNum(form.hcp.value);
+      const c = pickCourse(form.course.value);
+      const hint = view.querySelector('#hcp-hint');
+      if (idx == null) {
+        hint.textContent = 'Points are worked out with no handicap strokes. You can add one later.';
+        return;
+      }
+      const ch = S.courseHandicap(idx, c);
+      const siNote = c.si && c.si.every((x) => x != null) ? '' : ' (add stroke indexes to the course to place them exactly)';
+      hint.textContent = `${hcpDefault.source && Number(form.hcp.value) === hcpDefault.value ? hcpDefault.source + ' ' : ''}You get ${ch} stroke${ch === 1 ? '' : 's'} over these ${c.holes.length} holes${siNote}.`;
+    };
+    form.course.addEventListener('change', updateHint);
+    form.hcp.addEventListener('input', updateHint);
+    updateHint();
+    form.addEventListener('submit', (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
       prefs.entry = f.get('entry') || 'shots';
+      const idx = parseNum(f.get('hcp'));
+      // Remember a handicap the player typed in themselves.
+      if (idx !== hcpDefault.value || !hcpDefault.source) prefs.hcp = idx;
       savePrefs();
-      const cid = f.get('course');
-      let course;
-      if (cid === '__quick18') course = { id: null, name: 'Unnamed course', holes: [4, 4, 3, 4, 5, 4, 3, 4, 5, 4, 4, 3, 4, 5, 4, 3, 4, 5] };
-      else if (cid === '__quick9') course = { id: null, name: 'Unnamed course', holes: [4, 4, 3, 4, 5, 4, 3, 4, 5] };
-      else course = findCourse(cid);
+      const course = pickCourse(f.get('course'));
       const round = {
         id: uid(),
         courseId: course.id,
@@ -247,9 +277,11 @@
         date: f.get('date') || today(),
         rating: course.rating ?? null,
         slope: course.slope ?? null,
+        hcpIndex: idx,
+        playingHcp: S.courseHandicap(idx, course),
         notes: '',
         finished: false,
-        holes: course.holes.map((par) => ({ par, strokes: null, putts: null, fairway: null, penalties: [], shots: [] })),
+        holes: course.holes.map((par, k) => ({ par, si: (course.si && course.si[k]) ?? null, strokes: null, putts: null, fairway: null, penalties: [], shots: [] })),
         updatedAt: Date.now(),
       };
       data.rounds.push(round);
@@ -298,7 +330,7 @@
           <div class="eyebrow">${esc(r.courseName)} · ${fmtDate(r.date)}</div>
           <div class="hole-title">Hole ${hn} <span>Par ${h.par}</span></div>
         </div>
-        <div class="running ${toParClass(t.toPar)}">${t.holesPlayed ? S.formatToPar(t.toPar) : 'E'}<small>${t.holesPlayed ? `${t.strokes} thru ${t.holesPlayed}` : 'not started'}</small></div>
+        <div class="running ${toParClass(t.toPar)}">${t.holesPlayed ? S.formatToPar(t.toPar) : 'E'}<small>${t.holesPlayed ? `${t.strokes} thru ${t.holesPlayed} · ${ptsText(S.stableford(r))}` : 'not started'}</small></div>
       </div>
       <nav class="strip" aria-label="Holes">
         ${r.holes
@@ -310,7 +342,7 @@
           .join('')}
       </nav>
       ${unfinishedWarning(r, i)}
-      <section class="card hole-card" id="hole-body">${mode === 'shots' ? shotPanel(h, r, i) : quickPanel(h, last)}</section>
+      <section class="card hole-card" id="hole-body">${mode === 'shots' ? shotPanel(h, r, i) : quickPanel(h, last, S.stableford(r).perHole[i])}</section>
       <div class="savebar">
         <div class="savebar-btns">
           <button type="button" class="nav-btn" id="prev" ${hn === 1 ? 'disabled' : ''} aria-label="Previous hole">‹ ${hn > 1 ? hn - 1 : ''}</button>
@@ -420,6 +452,21 @@
         if (d.result === 'holed' && !last) play.autoNext = true;
         return changed(`Shot ${no}: ${shot.club || '—'} → ${resultLabel(d.result)}`);
       }
+      if (d.pickup != null) {
+        const recvHere = S.strokesReceived(r).recv[i];
+        if (mode === 'quick') {
+          h.strokes = S.pickupScore(h.par, recvHere);
+          h.pickedUp = true;
+        } else {
+          const soFar = S.applyShots({ par: h.par, shots: shots.slice() }).strokes || 0;
+          shots.push({ club: null, result: 'pickup', score: Math.max(soFar, S.pickupScore(h.par, recvHere)) });
+        }
+        play.club = null;
+        play.extra = {};
+        if (!last) play.autoNext = true;
+        S.applyShots(h);
+        return changed(`Hole ${hn}: picked up, scored ${h.strokes}`);
+      }
       if (d.cancel != null) {
         play.club = null;
         play.edit = null;
@@ -443,6 +490,7 @@
         const delta = Number(d.delta);
         const v = h[d.field] == null ? (delta < 0 ? start - 1 : start) : h[d.field] + delta;
         h[d.field] = Math.max(d.field === 'strokes' ? 1 : 0, Math.min(15, v));
+        if (d.field === 'strokes') delete h.pickedUp;
         if (h.putts != null && h.strokes != null && h.putts > h.strokes) h.putts = h.strokes;
         return changed(`Hole ${hn}: ${h.strokes ?? '–'} strokes, ${h.putts ?? '–'} putts`);
       }
@@ -463,6 +511,7 @@
       }
       if (d.clear != null) {
         Object.assign(h, { strokes: null, putts: null, fairway: null, penalties: [], shots: [] });
+        delete h.pickedUp;
         return changed('Hole cleared');
       }
     });
@@ -533,15 +582,25 @@
     showUndo();
   }
 
+  const ptsText = (st) => `${st.approx ? '≈' : ''}${st.total} pts`;
+
   function shotPanel(h, r, i) {
     const shots = S.shotsOf(h);
     const nums = S.strokeNumbers(shots);
     const last = i === r.holes.length - 1;
     const holed = shots.length && S.isHoled(h);
     const lastRes = shots.length ? shots[shots.length - 1].result : null;
+    const lies = S.shotLies(shots);
+    // where the next shot is played from
+    const from = !shots.length ? 'tee' : lastRes === 'sd' ? lies[shots.length - 1] : lastRes;
+    const recv = S.strokesReceived(r).recv[i];
+    const pts = S.stableford(r).perHole[i];
     const list = shots.length
       ? `<ol class="shots">${shots
           .map((s, k) => {
+            if (S.isPickup(s))
+              return `<li><button type="button" class="shot pickup ${play.edit === k ? 'editing' : ''}" data-edit-shot="${k}" aria-label="Edit pick up">
+                <span class="no">–</span><span class="club">Picked up</span><span class="res">Scored ${s.score} <small class="tags">net double bogey · 0 pts</small></span><span class="pencil" aria-hidden="true">✎</span></button></li>`;
             const pen = s.result === 'drop' || s.result === 'sd';
             return `<li><button type="button" class="shot ${play.edit === k ? 'editing' : ''}" data-edit-shot="${k}" aria-label="Edit shot ${nums[k]}">
               <span class="no">${nums[k]}</span><span class="club">${esc(s.club || '—')}</span>
@@ -551,17 +610,27 @@
       : '';
 
     let panel;
-    if (play.edit != null && shots[play.edit]) {
+    if (play.edit != null && shots[play.edit] && S.isPickup(shots[play.edit])) {
+      panel = `<div class="panel">
+        <div class="panel-title">Picked up</div>
+        <p class="muted small" style="margin-top:4px">The hole is scored as ${shots[play.edit].score} (net double bogey, 0 points). Remove the pick up to carry on playing the hole.</p>
+        <div class="row-btns"><button type="button" class="danger" data-delete-shot>Remove pick up</button><button type="button" class="primary" data-cancel>Done</button></div>
+      </div>`;
+    } else if (play.edit != null && shots[play.edit]) {
       const s = shots[play.edit];
       panel = `<div class="panel">
         <div class="panel-title">Edit shot ${nums[play.edit]}</div>
         ${clubGrid(s.club, [], true)}
-        ${resultGrid(s.club, s.result)}
+        ${resultGrid(s.club, s.result, lies[play.edit])}
         ${extrasGrid(s.club, s)}
         <div class="row-btns"><button type="button" class="danger" data-delete-shot>Delete shot</button><button type="button" class="primary" data-cancel>Done</button></div>
       </div>`;
     } else if (holed) {
-      panel = `<div class="holed">✓ Holed out in <strong>${h.strokes}</strong> <span class="topar ${toParClass(h.strokes - h.par)}">(${S.scoreName(h.strokes, h.par)})</span>
+      panel = `<div class="holed">${
+        h.pickedUp
+          ? `Picked up · scored <strong>${h.strokes}</strong>`
+          : `✓ Holed out in <strong>${h.strokes}</strong> <span class="topar ${toParClass(h.strokes - h.par)}">(${S.scoreName(h.strokes, h.par)})</span>`
+      } <span class="pts-pill">${pts ?? 0} pt${pts === 1 ? '' : 's'}</span>
         ${play.autoNext ? `<div class="countdown" style="--ms:${AUTO_NEXT_MS}ms"><i></i></div><div class="muted small">Moving to hole ${i + 2}…</div>` : ''}
         <div class="row-btns">
           ${
@@ -573,10 +642,15 @@
     } else if (!play.club) {
       const n = shots.length ? nums[shots.length - 1] + (lastRes === 'drop' || lastRes === 'sd' ? 2 : 1) : 1;
       const where = !shots.length ? 'off the tee' : lastRes === 'green' ? 'on the green' : lastRes === 'sd' ? 'replaying from the same spot' : lastRes === 'drop' ? 'after the drop' : `from the ${resultLabel(lastRes).toLowerCase()}`;
-      const lies = S.shotLies(shots);
-      const from = !shots.length ? 'tee' : lastRes === 'sd' ? lies[shots.length - 1] : lastRes;
       const usual = S.suggestClubs(data.rounds, { courseId: r.courseId, hole: i, par: h.par, from }, bag());
+      // Holing this next shot would still score 0 Stableford points.
+      const noPointsLeft = n >= S.pickupScore(h.par, recv);
       panel = `<div class="panel">
+        ${
+          noPointsLeft
+            ? `<div class="pickup-hint"><div><strong>No Stableford points left on this hole.</strong><br><span class="small">You can pick up – it's scored as ${S.pickupScore(h.par, recv)} (net double bogey).</span></div><button type="button" data-pickup>Pick up</button></div>`
+            : ''
+        }
         <div class="panel-title">Shot ${n} <span class="muted">· ${where}</span></div>
         <div class="panel-sub">Which club?</div>
         ${clubGrid(null, usual, false)}
@@ -586,14 +660,14 @@
         <div class="panel-title">${esc(play.club || 'Shot')} <span class="muted">· how did it go?</span></div>
         ${extrasGrid(play.club, play.extra)}
         <div class="panel-sub" style="margin:12px 0 0">Where did it finish? <span class="muted">(saves the shot)</span></div>
-        ${resultGrid(play.club, null)}
+        ${resultGrid(play.club, null, from)}
         <button type="button" class="link small" data-cancel>‹ Change club</button>
       </div>`;
     }
     return `${list}${panel}
       <div class="hole-foot">
         ${shots.length && play.edit == null ? '<button type="button" class="link small" data-undo>↶ Undo last shot</button>' : '<span></span>'}
-        ${shots.length ? '' : '<button type="button" class="link small" data-mode="quick">Just enter the score</button>'}
+        ${shots.length ? (!holed && play.edit == null ? '<button type="button" class="link small" data-pickup>Pick up</button>' : '') : '<button type="button" class="link small" data-mode="quick">Just enter the score</button>'}
       </div>`;
   }
 
@@ -636,15 +710,24 @@
     return t.join(', ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
   }
 
-  function resultGrid(club, selected) {
-    const keys = club === 'Putter' ? ['holed', 'green', 'rough'] : ['fairway', 'green', 'holed', 'rough', 'bunker', 'recovery', 'drop', 'sd'];
-    const label = (k) => (club === 'Putter' ? { holed: 'Holed', green: 'Missed', rough: 'Off the green' }[k] : S.RESULTS[k]);
+  // `from`: where the shot is played from. Putting from off the green is a
+  // different question ("did it get on?") from putting on it ("did it drop?").
+  function resultGrid(club, selected, from) {
+    const putt = club === 'Putter';
+    const onGreen = from === 'green';
+    const keys = putt
+      ? onGreen
+        ? ['holed', 'green', 'fringe']
+        : ['green', 'holed', 'fringe']
+      : ['fairway', 'green', 'fringe', 'rough', 'bunker', 'recovery', 'holed', 'drop', 'sd'];
+    const puttLabels = onGreen ? { holed: 'Holed', green: 'Missed', fringe: 'Off the green' } : { holed: 'Holed', green: 'On the green', fringe: 'Still off the green' };
+    const label = (k) => (putt ? puttLabels[k] : S.RESULTS[k]);
     return `<div class="results">${keys
       .map((k) => `<button type="button" class="res-btn res-${k} ${k === selected ? 'sel' : ''}" data-result="${k}">${label(k)}${k === 'drop' || k === 'sd' ? '<small>+1 penalty stroke</small>' : ''}</button>`)
       .join('')}</div>`;
   }
 
-  function quickPanel(h, last) {
+  function quickPanel(h, last, pts) {
     const stepper = (field, label) => `
       <div class="stepper big"><span class="lbl">${label}</span>
         <button type="button" data-field="${field}" data-delta="-1" aria-label="${label} minus">−</button>
@@ -654,6 +737,7 @@
     const pens = S.penaltiesOf(h);
     return `
       <div class="quick">
+        ${h.pickedUp ? '<div class="pickup-note">Picked up – scored as net double bogey (0 points). Change the strokes to undo.</div>' : ''}
         ${stepper('strokes', 'Strokes')}
         ${stepper('putts', 'Putts')}
         ${
@@ -670,6 +754,7 @@
           </div>
         </div>
       </div>
+      ${h.strokes != null ? `<div class="center" style="margin-top:12px"><span class="pts-pill">${pts ?? 0} Stableford pt${pts === 1 ? '' : 's'}</span></div>` : ''}
       ${
         h.strokes != null
           ? last
@@ -679,7 +764,8 @@
       }
       <div class="hole-foot">
         ${h.strokes != null ? '<button type="button" class="link small" data-clear>Clear hole</button>' : '<span></span>'}
-        <button type="button" class="link small" data-mode="shots">Track shots &amp; clubs instead</button>
+        ${h.pickedUp ? '' : '<button type="button" class="link small" data-pickup>Pick up</button>'}
+        <button type="button" class="link small" data-mode="shots">Track shots &amp; clubs</button>
       </div>`;
   }
 
@@ -700,6 +786,7 @@
     if (!r) return go('rounds');
     const t = S.roundTotals(r);
     const diff = S.differential(r);
+    const sf = S.stableford(r);
     const halves = r.holes.length === 18 ? [[0, 9, 'Out'], [9, 18, 'In']] : [[0, r.holes.length, 'Tot']];
     const row = (label, cell, total) =>
       `<tr><th>${label}</th>${halves
@@ -717,6 +804,7 @@
       ${unfinishedWarning(r, -1)}
       <div class="tiles">
         <div class="tile"><div class="v">${t.strokes || '–'} <span class="topar ${toParClass(t.toPar)}" style="font-size:1rem">${t.holesPlayed ? S.formatToPar(t.toPar) : ''}</span></div><div class="k">Score (${t.holesPlayed}/${r.holes.length} holes)</div></div>
+        <div class="tile"><div class="v">${t.holesPlayed ? ptsText(sf) : '–'}</div><div class="k">Stableford · ${sf.hasHandicap ? `playing off ${r.playingHcp}` : 'no handicap'}${sf.approx ? ' (estimate – add stroke indexes to the course)' : ''}</div></div>
         <div class="tile"><div class="v">${t.putts ?? '–'}</div><div class="k">Putts</div></div>
         <div class="tile"><div class="v">${t.fairwayChances ? `${t.fairwaysHit}/${t.fairwayChances}` : '–'}</div><div class="k">Fairways hit</div></div>
         <div class="tile"><div class="v">${t.girChances ? `${t.gir}/${t.girChances}` : '–'}</div><div class="k">Greens in regulation</div></div>
@@ -735,15 +823,20 @@
             (h) =>
               S.shotsOf(h).length && !S.isHoled(h)
                 ? `<td class="live" title="Not finished – no shot marked Holed">${h.strokes}?</td>`
-                : `<td class="${h.strokes != null ? S.scoreName(h.strokes, h.par) : ''}">${h.strokes ?? ''}</td>`,
+                : `<td class="${h.strokes != null ? S.scoreName(h.strokes, h.par) : ''}" ${h.pickedUp ? 'title="Picked up"' : ''}>${h.strokes ?? ''}${h.pickedUp ? '<sup>PU</sup>' : ''}</td>`,
             (hs) => sumOf('strokes')(hs.filter((h) => !S.shotsOf(h).length || S.isHoled(h)))
           )}
           ${row('Putts', (h) => `<td>${h.putts ?? ''}</td>`, sumOf('putts'))}
           ${row('FW', (h) => `<td>${h.par < 4 ? '' : h.fairway === true ? '✓' : h.fairway === false ? '✗' : ''}</td>`, () => '')}
           ${row('GIR', (h) => `<td>${h.putts != null && h.strokes != null ? (S.isGir(h) ? '●' : '○') : ''}</td>`, () => '')}
           ${row('Pen', (h) => `<td>${S.penaltiesOf(h).map((p) => (p.type === 'sd' ? 'S' : 'D')).join(' ')}</td>`, (hs) => hs.reduce((a, h) => a + S.penaltiesOf(h).length, 0) || '')}
+          ${sf.recv.some((x) => x) ? row('Shots rec.', (h, k) => `<td class="muted">${sf.recv[k] ? '•'.repeat(sf.recv[k]) : ''}</td>`, () => '') : ''}
+          ${row('Pts', (h, k) => `<td class="pts">${sf.perHole[k] ?? ''}</td>`, (hs) => {
+            const vals = hs.map((h) => sf.perHole[r.holes.indexOf(h)]).filter((x) => x != null);
+            return vals.length ? vals.reduce((a, b) => a + b, 0) : '';
+          })}
         </table>
-        <p class="muted small" style="margin:8px 0 0">Pen: D = drop, S = stroke &amp; distance. Penalty strokes are included in the score.</p>
+        <p class="muted small" style="margin:8px 0 0">Pen: D = drop, S = stroke &amp; distance. Penalty strokes are included in the score. PU = picked up (scored as net double bogey). Pts = Stableford points${sf.approx ? '; the round total also includes an estimate for handicap strokes not yet placed on holes' : ''}.</p>
       </div>
       ${
         anyShots
@@ -753,7 +846,7 @@
                 if (!shots.length) return '';
                 const nums = S.strokeNumbers(shots);
                 return `<div class="shot-line"><strong>${i + 1}</strong> <span class="muted">par ${h.par} · ${h.strokes}</span><div>${shots
-                  .map((s, k) => `<span class="pill">${nums[k]}. ${esc(s.club || '?')} → ${resultLabel(s.result)}${shotTags(s) ? ` <span class="muted">(${shotTags(s).toLowerCase()})</span>` : ''}</span>`)
+                  .map((s, k) => S.isPickup(s) ? `<span class="pill">Picked up</span>` : `<span class="pill">${nums[k]}. ${esc(s.club || '?')} → ${resultLabel(s.result)}${shotTags(s) ? ` <span class="muted">(${shotTags(s).toLowerCase()})</span>` : ''}</span>`)
                   .join(' ')}</div></div>`;
               })
               .join('')}</details>`
@@ -763,6 +856,7 @@
         <div class="row">
           <label class="field">Course name<input name="courseName" value="${esc(r.courseName)}" required></label>
           <label class="field">Date<input type="date" name="date" value="${r.date}" required></label>
+          <label class="field">Handicap index<input type="number" step="0.1" name="hcpIndex" inputmode="decimal" value="${r.hcpIndex ?? ''}" placeholder="none"></label>
           <label class="field">Course rating<input type="number" step="0.1" name="rating" value="${r.rating ?? ''}" placeholder="${sumPar(r.holes)}"></label>
           <label class="field">Slope<input type="number" name="slope" min="55" max="155" value="${r.slope ?? ''}" placeholder="113"></label>
         </div>
@@ -782,6 +876,8 @@
       cur.date = f.get('date') || cur.date;
       cur.rating = parseNum(f.get('rating'));
       cur.slope = parseNum(f.get('slope'));
+      cur.hcpIndex = parseNum(f.get('hcpIndex'));
+      cur.playingHcp = S.courseHandicap(cur.hcpIndex, cur);
       cur.notes = String(f.get('notes'));
       touch(cur);
       save();
@@ -914,6 +1010,7 @@
     if (id && id !== 'new' && !existing) return go('courses');
     const c = existing || { name: '', holes: [4, 4, 3, 4, 5, 4, 3, 4, 5, 4, 4, 3, 4, 5, 4, 3, 4, 5], rating: null, slope: null };
     const draft = c.holes.slice();
+    const siDraft = draft.map((_, k) => (c.si && c.si[k]) ?? null);
     view.innerHTML = `
       <h2>${existing ? 'Edit course' : 'Add course'}</h2>
       <form class="card" id="course-form">
@@ -926,7 +1023,9 @@
           <label class="field">Slope<input type="number" name="slope" min="55" max="155" value="${c.slope ?? ''}" placeholder="113"></label>
         </div>
         <h3 class="h3">Par by hole <span class="muted" id="par-total"></span></h3>
+        <p class="muted small" style="margin:-4px 0 8px">Stroke index (SI) is optional – it's on the scorecard and tells the app which holes you get handicap strokes on for Stableford.</p>
         <div class="par-grid" id="par-grid"></div>
+        <p class="err small" id="si-msg" style="margin:6px 0 0"></p>
         <div class="actions">
           <button class="primary" type="submit">Save course</button>
           <a class="btn" href="#courses">Cancel</a>
@@ -936,32 +1035,59 @@
     const grid = view.querySelector('#par-grid');
     const drawGrid = () => {
       grid.innerHTML = draft
-        .map((p, i) => `<label>#${i + 1}<select data-i="${i}">${[3, 4, 5, 6].map((v) => `<option ${v === p ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`)
+        .map(
+          (p, i) => `<div class="par-cell"><span>#${i + 1}</span><select data-i="${i}" aria-label="Par, hole ${i + 1}">${[3, 4, 5, 6].map((v) => `<option ${v === p ? 'selected' : ''}>${v}</option>`).join('')}</select>
+            <span class="si-wrap"><span aria-hidden="true">SI</span><input type="number" inputmode="numeric" min="1" max="18" data-si="${i}" value="${siDraft[i] ?? ''}" placeholder="–" aria-label="Stroke index, hole ${i + 1}"></span></div>`
+        )
         .join('');
       view.querySelector('#par-total').textContent = '· total ' + sumPar(draft);
     };
     drawGrid();
     grid.addEventListener('change', (e) => {
+      if (e.target.dataset.si != null) {
+        siDraft[Number(e.target.dataset.si)] = parseNum(e.target.value);
+        return;
+      }
       draft[Number(e.target.dataset.i)] = Number(e.target.value);
       drawGrid();
     });
     const form = view.querySelector('#course-form');
     form.count.addEventListener('change', (e) => {
       const n = Number(e.target.value);
-      if (n < draft.length) draft.length = n;
-      else while (draft.length < n) draft.push([4, 4, 3, 4, 5, 4, 3, 4, 5][draft.length % 9]);
+      if (n < draft.length) (draft.length = n), (siDraft.length = n);
+      else while (draft.length < n) draft.push([4, 4, 3, 4, 5, 4, 3, 4, 5][draft.length % 9]), siDraft.push(null);
       drawGrid();
     });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const f = new FormData(form);
+      // read SIs straight from the inputs (a value typed just before Save may not have fired "change")
+      grid.querySelectorAll('[data-si]').forEach((el) => (siDraft[Number(el.dataset.si)] = parseNum(el.value)));
+      const given = siDraft.filter((x) => x != null);
+      const dupes = given.filter((x, k) => given.indexOf(x) !== k);
+      if (dupes.length) {
+        view.querySelector('#si-msg').textContent = `Stroke index ${dupes[0]} is used on more than one hole.`;
+        return;
+      }
       let rec = existing && findCourse(existing.id);
       if (!rec) {
         rec = { id: existing ? existing.id : uid() };
         data.courses.push(rec);
       }
-      Object.assign(rec, { name: String(f.get('name')).trim(), holes: draft.slice(), rating: parseNum(f.get('rating')), slope: parseNum(f.get('slope')) });
+      const si = given.length ? siDraft.slice() : null;
+      Object.assign(rec, { name: String(f.get('name')).trim(), holes: draft.slice(), si, rating: parseNum(f.get('rating')), slope: parseNum(f.get('slope')) });
       touch(rec);
+      // Rounds already played here get the stroke indexes too, so their
+      // Stableford points become exact.
+      if (si)
+        data.rounds.forEach((r) => {
+          if (r.courseId !== rec.id || r.holes.length !== si.length) return;
+          let changedAny = false;
+          r.holes.forEach((h, k) => {
+            if (h.si == null && si[k] != null) (h.si = si[k]), (changedAny = true);
+          });
+          if (changedAny) touch(r);
+        });
       save();
       go('courses');
     });
@@ -995,6 +1121,7 @@
         <div class="tile"><div class="v">${pct(st.fairwayPct)}</div><div class="k">Fairways hit</div></div>
         <div class="tile"><div class="v">${pct(st.girPct)}</div><div class="k">Greens in regulation</div></div>
         <div class="tile"><div class="v">${num(st.penaltiesPerRound)}</div><div class="k">Penalty strokes / round</div></div>
+        ${sfTile()}
         <div class="tile"><div class="v">${st.rounds}</div><div class="k">Rounds · ${st.holes} holes</div></div>
       </div>
       <div class="card"><h3 class="h3 first">Recent 18-hole scores</h3>${trendChart()}</div>
@@ -1090,6 +1217,14 @@
       <p class="small" style="margin:10px 0 0">${p.paceN ? `Pace: <b>${pctOf(p.pace.short, p.paceN)}</b> short · <b>${pctOf(p.pace.good, p.paceN)}</b> good · <b>${pctOf(p.pace.long, p.paceN)}</b> long` : ''}${p.paceN && p.lineN ? '<br>' : ''}${p.lineN ? `Line: <b>${pctOf(p.line.L, p.lineN)}</b> left · <b>${pctOf(p.line.S, p.lineN)}</b> on target · <b>${pctOf(p.line.R, p.lineN)}</b> right` : ''}</p>
       <p class="muted small" style="margin:6px 0 0">The grid counts misses where both pace and line were recorded.</p>
     </div>`;
+  }
+
+  // Best and average Stableford over complete 18-hole rounds.
+  function sfTile() {
+    const full = data.rounds.filter((r) => r.holes.length === 18 && S.roundTotals(r).holesPlayed === 18).map((r) => S.stableford(r).total);
+    if (!full.length) return '';
+    const avg = full.reduce((a, b) => a + b, 0) / full.length;
+    return `<div class="tile"><div class="v">${Math.max(...full)}</div><div class="k">Best Stableford · avg ${avg.toFixed(1)}</div></div>`;
   }
 
   function trendChart() {

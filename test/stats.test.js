@@ -160,6 +160,7 @@ test('strike quality: good fairways vs topped fairways, lucky and unlucky', () =
 
 test('putt misses by pace and line', () => {
   const round = { holes: [{ par: 4, shots: [
+    { club: '8i', result: 'green' },
     { club: 'Putter', result: 'green', pace: 'short', dir: 'S' },
     { club: 'Putter', result: 'green', pace: 'long', dir: 'R' },
     { club: 'Putter', result: 'green', pace: 'short' },
@@ -203,4 +204,68 @@ test('suggestClubs prefers the same hole, then the same situation', () => {
   assert.deepEqual(S.suggestClubs(rounds, { from: 'green', par: 4 }, bag), ['Putter']);
   // Clubs no longer in the bag are never suggested.
   assert.deepEqual(S.suggestClubs(rounds, { courseId: 'c1', hole: 0, par: 3, from: 'tee' }, ['Driver', 'Putter']), []);
+});
+
+test('putting from off the green is not a putt and does not make a GIR', () => {
+  // par 4: drive, approach to the fringe, putt on from the fringe, 1 putt
+  const h = S.applyShots({ par: 4, shots: [
+    { club: 'Driver', result: 'fairway' }, { club: '8i', result: 'fringe' },
+    { club: 'Putter', result: 'green' }, { club: 'Putter', result: 'holed' },
+  ] });
+  assert.equal(h.strokes, 4);
+  assert.equal(h.putts, 1);
+  assert.equal(S.isGir(h), false);
+  // on in regulation, putt runs off the green, putt back on, hole it: still a GIR
+  const g = S.applyShots({ par: 4, shots: [
+    { club: 'Driver', result: 'fairway' }, { club: '8i', result: 'green' },
+    { club: 'Putter', result: 'fringe' }, { club: 'Putter', result: 'green' }, { club: 'Putter', result: 'holed' },
+  ] });
+  assert.equal(S.isGir(g), true);
+  assert.equal(g.putts, 2); // the putt from the fringe doesn't count
+  // putting summary ignores putts from off the green
+  assert.equal(S.puttSummary([{ holes: [{ par: 4, shots: [{ club: '8i', result: 'fringe' }, { club: 'Putter', result: 'green', pace: 'short' }] }] }]).n, 0);
+});
+
+test('course handicap from an index', () => {
+  const holes18 = Array(18).fill(4);
+  assert.equal(S.courseHandicap(18.4, { holes: holes18 }), 18);
+  assert.equal(S.courseHandicap(18.4, { holes: holes18, rating: 70.1, slope: 125 }), 18); // 20.36 - 1.9
+  assert.equal(S.courseHandicap(18.4, { holes: Array(9).fill(4) }), 9);
+  assert.equal(S.courseHandicap(null, { holes: holes18 }), null);
+});
+
+test('stableford with stroke indexes', () => {
+  // 3 holes for simplicity, handicap 4: every hole gets 1, SI 1 gets a 2nd
+  const round = { playingHcp: 4, holes: [
+    { par: 4, si: 2, strokes: 5 }, // net par → 2
+    { par: 3, si: 1, strokes: 3 }, // 2 strokes: net eagle → 4
+    { par: 5, si: 3, strokes: 9 }, // net triple → 0
+  ] };
+  const st = S.stableford(round);
+  assert.deepEqual(st.recv, [1, 2, 1]);
+  assert.deepEqual(st.perHole, [2, 4, 0]);
+  assert.equal(st.total, 6);
+  assert.equal(st.approx, false);
+});
+
+test('stableford without handicap is gross points; without SI the spare strokes are estimated', () => {
+  const holes = [{ par: 4, strokes: 4 }, { par: 4, strokes: 5 }, { par: 4, strokes: 3 }, { par: 4, strokes: 8 }];
+  assert.equal(S.stableford({ holes }).total, 2 + 1 + 3 + 0);
+  const est = S.stableford({ playingHcp: 2, holes });
+  assert.equal(est.approx, true);
+  assert.equal(est.total, 6 + 2);
+});
+
+test('picking up scores net double bogey, 0 points, and finishes the hole', () => {
+  const h = S.applyShots({ par: 4, shots: [
+    { club: 'Driver', result: 'drop' }, { club: '7i', result: 'bunker' }, { club: 'SW', result: 'bunker' },
+    { club: null, result: 'pickup', score: S.pickupScore(4, 1) },
+  ] });
+  assert.equal(h.strokes, 7);
+  assert.ok(h.pickedUp);
+  assert.ok(S.isHoled(h));
+  assert.deepEqual(S.strokeNumbers(h.shots), [1, 3, 4, null]);
+  const st = S.stableford({ playingHcp: 1, holes: [h] });
+  assert.equal(st.perHole[0], 0);
+  assert.equal(S.roundTotals({ holes: [h] }).holesPlayed, 1);
 });
