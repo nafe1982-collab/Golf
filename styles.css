@@ -354,3 +354,8 @@ table.scorecard, table.clubtable { border-collapse: collapse; font-size: .85rem;
 .si-wrap { display: flex; align-items: center; gap: 4px; }
 .si-wrap > span { font-size: .7rem; font-weight: 700; color: var(--muted); }
 .si-wrap input { flex: 1; min-width: 0; }
+
+/* 9 or 18 holes */
+.seg.seg3 { grid-template-columns: repeat(3, 1fr); }
+[hidden] { display: none !important; }
+.nine-offer { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

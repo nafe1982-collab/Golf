@@ -269,3 +269,35 @@ test('picking up scores net double bogey, 0 points, and finishes the hole', () =
   assert.equal(st.perHole[0], 0);
   assert.equal(S.roundTotals({ holes: [h] }).holesPlayed, 1);
 });
+
+test('courseNine picks front or back nine with halved rating', () => {
+  const course = { holes: [4, 4, 3, 4, 3, 4, 4, 5, 3, 4, 5, 3, 4, 4, 5, 3, 4, 4], si: [1, 3, 5, 7, 9, 11, 13, 15, 17, 2, 4, 6, 8, 10, 12, 14, 16, 18], rating: 69.4, slope: 120 };
+  const back = S.courseNine(course, 'back');
+  assert.deepEqual(back.holes, course.holes.slice(9));
+  assert.deepEqual(back.si, course.si.slice(9));
+  assert.equal(back.rating, 34.7);
+  assert.equal(back.holeOffset, 9);
+  const all = S.courseNine(course, 'all');
+  assert.equal(all.holes.length, 18);
+  assert.equal(all.holeOffset, 0);
+  assert.equal(S.courseNine({ holes: [4, 4, 3, 4, 5, 4, 3, 4, 5] }, 'back').holes.length, 9);
+});
+
+test('an 18-hole round with only the front nine played converts to 9 holes', () => {
+  const holes = Array.from({ length: 18 }, (_, i) => ({ par: 4, si: i + 1, strokes: i < 9 ? 5 : null, shots: [] }));
+  const r = { holes, hcpIndex: 10, rating: 70, slope: 113 };
+  assert.equal(S.playedNine(r), 'front');
+  const n = S.roundToNine(r, 'front');
+  assert.equal(n.holes.length, 9);
+  assert.equal(n.rating, 35);
+  assert.equal(n.holeOffset, 0);
+  assert.equal(n.playingHcp, S.courseHandicap(10, { holes: n.holes, rating: 35, slope: 113 }));
+  holes[12].strokes = 4;
+  assert.equal(S.playedNine(r), null);
+});
+
+test('suggestClubs matches course holes for back-nine rounds', () => {
+  const past = { courseId: 'c', holeOffset: 9, holes: [{ par: 4, shots: [{ club: '3W', result: 'fairway' }, { club: 'PW', result: 'green' }, { club: 'Putter', result: 'holed' }] }] };
+  const s = S.suggestClubs([past], { courseId: 'c', hole: 9, par: 4, from: 'tee' }, ['Driver', '3W', 'PW', 'Putter']);
+  assert.equal(s[0], '3W');
+});

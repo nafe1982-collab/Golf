@@ -166,7 +166,8 @@
         const lies = shotLies(shots);
         shots.forEach((s, k) => {
           if (lies[k] !== ctx.from) return;
-          const sameHole = ctx.courseId && r.courseId === ctx.courseId && i === ctx.hole;
+          // compare course hole numbers (a back-nine round's first hole is hole 10)
+          const sameHole = ctx.courseId && r.courseId === ctx.courseId && i + (r.holeOffset || 0) === ctx.hole;
           if (sameHole) add(s.club, 5, t);
           else if (ctx.from !== 'tee' || (h.par >= 4) === (ctx.par >= 4)) add(s.club, h.par === ctx.par ? 1 : 0.5, t);
         });
@@ -285,6 +286,53 @@
     const r = isNum(rating) ? rating : par;
     const sl = isNum(slope) ? slope : 113;
     return Math.round(idx * (sl / 113) + (r - par));
+  }
+
+  // ---- 9 holes of an 18-hole course ----
+  // part: 'front' (holes 1–9), 'back' (10–18) or anything else for all holes.
+  // Returns the holes, stroke indexes and rating to play, plus holeOffset
+  // (0 or 9) so hole numbers and history line up with the course.
+  const NINES = { front: 0, back: 9 };
+  function courseNine(course, part) {
+    const si = course.si || null;
+    if (course.holes.length !== 18 || !(part in NINES)) {
+      return { holes: course.holes.slice(), si: si && si.slice(), rating: isNum(course.rating) ? course.rating : null, holeOffset: 0, nine: null };
+    }
+    const off = NINES[part];
+    return {
+      holes: course.holes.slice(off, off + 9),
+      si: si && si.slice(off, off + 9),
+      // A nine is roughly half the course; the slope stays the same.
+      rating: isNum(course.rating) ? Math.round((course.rating / 2) * 10) / 10 : null,
+      holeOffset: off,
+      nine: part,
+    };
+  }
+
+  const holeTouched = (h) => h.strokes != null || shotsOf(h).length > 0 || !!h.pickedUp;
+  // For an 18-hole round where only one nine has anything entered, which one.
+  function playedNine(round) {
+    if (round.holes.length !== 18) return null;
+    const front = round.holes.slice(0, 9).some(holeTouched);
+    const back = round.holes.slice(9).some(holeTouched);
+    if (front && !back) return 'front';
+    if (back && !front) return 'back';
+    return null;
+  }
+
+  // Turn an 18-hole round into a 9-hole one (front or back). Returns the
+  // fields to change; the holes of the other nine are dropped.
+  function roundToNine(round, part) {
+    if (round.holes.length !== 18 || !(part in NINES)) return null;
+    const off = NINES[part];
+    const out = {
+      holes: round.holes.slice(off, off + 9),
+      holeOffset: off,
+      nine: part,
+      rating: isNum(round.rating) ? Math.round((round.rating / 2) * 10) / 10 : null,
+    };
+    out.playingHcp = courseHandicap(round.hcpIndex, { holes: out.holes, rating: out.rating, slope: round.slope });
+    return out;
   }
 
   // Handicap strokes received on each hole. Needs a stroke index on every
@@ -412,7 +460,7 @@
     };
   }
 
-  const api = { isPickup, courseHandicap, strokesReceived, stableford, pickupScore, shotLies, suggestClubs, STRIKES, DIRS, PUTT_PACE, PUTT_LINE, strikeSummary, puttSummary, ALL_CLUBS, DEFAULT_BAG, RESULTS, shotsOf, applyShots, strokeNumbers, isHoled, clubStats, PENALTY_TYPES, penaltiesOf, roundTotals, isGir, scoreName, formatToPar, differential, handicapIndex, overallStats };
+  const api = { isPickup, courseHandicap, courseNine, playedNine, roundToNine, strokesReceived, stableford, pickupScore, shotLies, suggestClubs, STRIKES, DIRS, PUTT_PACE, PUTT_LINE, strikeSummary, puttSummary, ALL_CLUBS, DEFAULT_BAG, RESULTS, shotsOf, applyShots, strokeNumbers, isHoled, clubStats, PENALTY_TYPES, penaltiesOf, roundTotals, isGir, scoreName, formatToPar, differential, handicapIndex, overallStats };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GolfStats = api;
 })(typeof window !== 'undefined' ? window : globalThis);
